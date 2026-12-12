@@ -817,6 +817,24 @@ function farmOptions(line){
   });
 }
 function adminBand(eyebrow,title,right=""){ return `<section class="admin-band"><div class="wrap"><div><span class="caps">${eyebrow}</span><h1 class="disp">${title}</h1></div>${right}</div></section>`; }
+/* ---------- Fincas sin mandar lista: aviso a los 7 días y "Price on request" a los 14 ---------- */
+const STALE_WARN=7, STALE_LIMIT=14;
+function farmWaPhone(t){ const parts=String(t||"").split("/").map(x=>x.trim()).filter(Boolean); const pick=parts.find(x=>/^\+?\s*593\s*9/.test(x))||parts[0]||""; return pick.replace(/\D/g,""); }
+function staleFarmsBanner(){
+  const n=new Date(), hoy=Date.UTC(n.getFullYear(),n.getMonth(),n.getDate());
+  const rows=(FARM_ULT||[]).filter(f=>!f.precio_fijo && f.ultima)
+    .map(f=>({...f, dias:Math.round((hoy-Date.parse(f.ultima+"T00:00:00Z"))/864e5)}))
+    .filter(f=>f.dias>=STALE_WARN).sort((a,b)=>b.dias-a.dias);
+  if(!rows.length) return "";
+  const msg="Hola, buen día. Te escribe Omar, de Nexa Flowers Group. ¿Nos puedes enviar tu lista de precios y disponibilidad actualizada? Muchas gracias.";
+  return `<div style="border:1px solid var(--warn);background:var(--surface);color:#102A20;padding:14px 18px;margin:0 0 18px">
+    <span class="caps" style="color:var(--warn)">Pedir actualización de precios</span>
+    <ul style="list-style:none;margin:10px 0 0;padding:0;display:grid;gap:10px">${rows.map(f=>{ const ph=farmWaPhone(f.telefono), vencida=f.dias>STALE_LIMIT;
+      return `<li style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+        <span><b>${esc(f.nombre)}</b> · última lista hace <b>${f.dias} días</b> (${esc(f.ultima)})<br>
+        <span style="font-size:.82rem;color:${vencida?"var(--wine)":"var(--muted)"}">${vencida? "Pasó de 2 semanas: lo que solo ofrece esta finca ya sale como \"Price on request\" en la tienda. Los precios guardados no se borran." : "Si pasa de 14 días, lo que solo ofrece esta finca saldrá como \"Price on request\"."}</span></span>
+        <a class="btn-sm" target="_blank" rel="noopener" href="https://wa.me/${ph}?text=${encodeURIComponent(msg)}">${ph?"Pedir por WhatsApp":"Abrir WhatsApp (sin teléfono guardado)"}</a></li>`; }).join("")}</ul></div>`;
+}
 function renderWeek(){
   const weeks=shipmentWeeks(), nextS=shipments(1)[0];
   if(!state.ship || !weeks.some(w=>iso(w)===state.ship)) state.ship=iso(nextS.date);
@@ -833,7 +851,7 @@ function renderWeek(){
   const byFarm={}; rows.forEach(r=>{ if(r.fid) (byFarm[r.fid] ||= []).push(r); });
   $("#app").innerHTML = adminBand("Envío semanal · cada "+DAYS_ES[CONFIG.day], "Entrega del "+dayLabelEs(shipDate),
     `<label class="caps" style="display:flex;flex-direction:column;gap:6px">Semana<select id="wk">${weeks.map(w=>`<option value="${iso(w)}" ${iso(w)===state.ship?"selected":""}>${dayLabelEs(w)}${iso(w)===iso(nextS.date)?" (próximo)":""}</option>`).join("")}</select></label>`) + `
-  <div class="wrap view" style="padding-top:22px">
+  <div class="wrap view" style="padding-top:22px">${staleFarmsBanner()}
     <div class="status-line"><span class="dot" style="background:${open?"var(--ok)":"var(--wine)"}"></span>
       <span>${open? `Pedidos <b>abiertos</b> hasta el ${cutoffLabelEs(cut)}. Después del corte se compra a las fincas.` : `Pedidos <b>cerrados</b> desde el ${cutoffLabelEs(cut)}. Lista para comprar a las fincas.`}</span></div>
     <div class="tiles">
@@ -1826,6 +1844,7 @@ const ST_FROM_DB = {pendiente_pago:"awaiting", pagado:"paid", en_compra:"sourcin
 const ST_TO_DB = {awaiting:"pendiente_pago", paid:"pagado", sourcing:"en_compra", shipped:"enviado", delivered:"entregado", cancelled:"cancelado"};
 const CL_FROM_DB = {pendiente:"pending", aprobado:"approved", rechazado:"rejected", suspendido:"suspended"};
 let ALIAS_LIVE = {}, SHIPS = null, CONFIRMED = {}, OFFER_LIVE = {}, LISTAS = [], CUR_INFO = null, NOTICE = null;
+let FARM_ULT = [];   // última lista que mandó cada finca (vista finca_ultima_lista)
 let ALL_VARS_BD = {};  // todas las variedades activas en BD, sin importar si tienen oferta_finca
 let info = biz => CUR_INFO || {contact:"",phone:"",addr:"",hours:""};
 
@@ -1930,6 +1949,7 @@ async function loadAdmin(){
     sb.from("listas_precio").select("id,nombre").order("id")
   ]);
   FARMS = Object.fromEntries((f.data||[]).map(x=>[x.id,x.nombre]));
+  try{ const fu=await sb.from("finca_ultima_lista").select("finca_id,nombre,precio_fijo,telefono,ultima"); FARM_ULT=fu.data||[]; }catch(e){ FARM_ULT=[]; }
   OFFER_LIVE={}; of.forEach(o=>(OFFER_LIVE[o.variedad_id] ||= []).push(o));
   // Cargar TODAS las variedades activas de BD (no solo las que tienen oferta_finca)
   try{ const av=await all(()=>sb.from("variedades").select("id,variedad,tipo_id,familia").eq("activo",true).order("id")); ALL_VARS_BD={}; av.forEach(v=>{ ALL_VARS_BD[v.id]={id:v.id,n:v.variedad,t:v.tipo_id,f:v.familia||""}; }); }catch(e){}
