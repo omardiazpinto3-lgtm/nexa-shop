@@ -436,7 +436,7 @@ function sw(c){ return `background:${COLORS[c]||"#ccc"}`; }
 
 /* ---------- routing ---------- */
 const CLIENT_VIEWS = {shop:"Shop", orders:"Orders", account:"Account"};
-const ADMIN_VIEWS = {semana:"Semana", dispo:"Disponibles", hist:"Historial", pedidos:"Pedidos", clientes:"Clientes", catalogo:"Precios", entregas:"Entregas", shop:"Tienda"};
+const ADMIN_VIEWS = {semana:"Semana", dispo:"Disponibles", hist:"Historial", pedidos:"Pedidos", clientes:"Clientes", catalogo:"Precios", buscar:"Buscar", entregas:"Entregas", shop:"Tienda"};
 function route(){
   let v=(location.hash||"").replace("#","");
   const u=state.user, admin=u&&u.role==="admin", client=u&&u.role==="client"&&u.status==="approved";
@@ -453,7 +453,7 @@ function route(){
   $("#brandLink").href = admin? "#semana" : "#shop";
   if(v.startsWith("orden-")){ renderOrderDetail(v.slice(6)); updateCartN(); window.scrollTo(0,0); return; }
   ({login:renderLogin, shop:renderShop, orders:renderOrders, account:renderAccount, checkout:renderCheckout,
-    semana:renderWeek, dispo:renderDispo, hist:renderHist, pedidos:renderAllOrders, clientes:renderClients, catalogo:renderCatalog, entregas:renderDelivery})[v]();
+    semana:renderWeek, dispo:renderDispo, hist:renderHist, pedidos:renderAllOrders, clientes:renderClients, catalogo:renderCatalog, buscar:renderFinder, entregas:renderDelivery})[v]();
   updateCartN(); window.scrollTo(0,0);
 }
 window.addEventListener("hashchange", route);
@@ -1074,6 +1074,56 @@ function renderCatalog(){
     document.querySelectorAll("input[data-a]").forEach(cb=>cb.onchange=()=>toggleShop(+cb.dataset.a, cb.checked));
     document.querySelectorAll("input[data-i]").forEach(inp=>inp.onchange=()=>{ const it=ALL.find(x=>x.id===+inp.dataset.id); setPrice(it, it.o[+inp.dataset.i], inp); });
     $("#ba").onclick=()=>bulkAdjust(+$("#bp").value||0, t);
+  };
+  draw();
+}
+/* ---------- Buscar producto: qué fincas lo ofrecen (catálogo, disponible vigente, historial) ---------- */
+function renderFinder(){
+  const draw=()=>{
+    const raw=(state.fq||"").trim(), q=NK(raw);
+    const pool=Object.keys(ALL_VARS_BD).length? Object.values(ALL_VARS_BD) : ALL.map(i=>({id:i.id,n:i.n,t:i.t,f:i.f}));
+    const aliasIds=new Set(q? Object.entries(ALIAS_LIVE||{}).filter(([k])=>k.includes(q)).map(([,id])=>id) : []);
+    const hits=q? pool.filter(v=>NK(v.n).includes(q)||NK(v.f).includes(q)||aliasIds.has(v.id))
+      .sort((a,b)=>(NK(b.n).startsWith(q)-NK(a.n).startsWith(q))||a.n.localeCompare(b.n)) : [];
+    const shown=hits.slice(0,12);
+    const fresh=freshDispo(), todos=state.dispo||[];
+    const tipoN=id=>(TIPOS.find(x=>x.id===id)||{}).n||"";
+    const finca=id=>esc(FARMS[id]||("Finca "+id));
+    const costoTxt=(c,tb)=> c==null||c==="" ? '<span style="color:var(--muted)">sin costo</span>' : fmt(+c)+"/tallo"+(tb? ` <span style="color:var(--muted)">· bunch de ${tb}: ${fmt(+c*tb)}</span>`:"");
+    const card=v=>{
+      const it=BYID[v.id], venta=(it&&it.o)||[];
+      const cat=(OFFER_LIVE[v.id]||[]).slice().sort((a,b)=>(a.largo_cm||0)-(b.largo_cm||0)||((a.costo_usd==null)-(b.costo_usd==null))||(+a.costo_usd-+b.costo_usd));
+      const mejor={}; cat.forEach(o=>{ if(o.costo_usd==null) return; const k=(o.largo_cm||"")+"|"+(o.presentacion||""); if(!(k in mejor)||+o.costo_usd<mejor[k]) mejor[k]=+o.costo_usd; });
+      const vig=[]; fresh.forEach(d=>d.rows.filter(r=>r.id===v.id).forEach(r=>vig.push({...r,finca:d.finca,fecha:d.fecha})));
+      const enCat=new Set(cat.map(o=>o.finca_id)), enVig=new Set(vig.map(r=>r.finca));
+      const antes={}; todos.forEach(d=>{ if(enCat.has(d.finca)||enVig.has(d.finca)) return; if(d.rows.some(r=>r.id===v.id)){ if(!antes[d.finca]||d.fecha>antes[d.finca]) antes[d.finca]=d.fecha; } });
+      const nAntes=Object.keys(antes).length;
+      return `<section style="border:1px solid var(--line);padding:16px 18px;margin:0 0 16px;background:var(--surface);color:#102A20">
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
+          <h2 class="disp" style="font-size:1.35rem;margin:0">${esc(v.n)}</h2>
+          <span style="font-size:.8rem;color:var(--sage)">${esc(tipoN(v.t))}${v.f?" · "+esc(v.f):""}</span></div>
+        <p style="margin:.5em 0 0;font-size:.88rem"><b>Precio en la tienda:</b> ${venta.length? venta.map(o=>`${esc(optLabel(o))} <b>${fmt(o.u)}</b>`).join(" &nbsp;·&nbsp; ") : '<span style="color:var(--wine)">no tiene precio en la tienda todavía</span>'}</p>
+        <h3 class="caps" style="margin:14px 0 6px;color:var(--gold-ink)">En el catálogo de las fincas</h3>
+        ${cat.length? `<div class="tw"><table class="adm"><thead><tr><th>Finca</th><th>Largo / presentación</th><th>Costo</th></tr></thead><tbody>${cat.map(o=>{ const k=(o.largo_cm||"")+"|"+(o.presentacion||""); const best=o.costo_usd!=null&&+o.costo_usd===mejor[k]&&cat.filter(x=>(x.largo_cm||"")+"|"+(x.presentacion||"")===k&&x.costo_usd!=null).length>1;
+          return `<tr><td><b>${finca(o.finca_id)}</b></td><td>${esc(optLabel({l:o.largo_cm,p:o.presentacion}))}</td><td>${costoTxt(o.costo_usd,o.tallos_por_bunch)}${best?' <span class="caps" style="color:var(--ok)">más barata</span>':""}</td></tr>`; }).join("")}</tbody></table></div>`
+          : '<p style="margin:0;font-size:.86rem;color:var(--muted)">Ninguna finca lo tiene cargado en su catálogo.</p>'}
+        <h3 class="caps" style="margin:14px 0 6px;color:var(--gold-ink)">Disponible vigente (últimos 7 días)</h3>
+        ${vig.length? `<div class="tw"><table class="adm"><thead><tr><th>Finca</th><th>Largo / presentación</th><th>Costo</th><th>Cajas</th><th>Fecha</th></tr></thead><tbody>${vig.sort((a,b)=>(a.largo||0)-(b.largo||0)||((a.costo==null)-(b.costo==null))||(a.costo-b.costo)).map(r=>`<tr><td><b>${finca(r.finca)}</b></td><td>${esc(optLabel({l:r.largo,p:r.pres}))}</td><td>${costoTxt(r.costo,r.tb)}</td><td>${r.cajas==null||r.cajas===""?"—":esc(r.cajas)}${r.caja?" "+esc(r.caja):""}</td><td>${esc(r.fecha)}</td></tr>`).join("")}</tbody></table></div>`
+          : '<p style="margin:0;font-size:.86rem;color:var(--muted)">Ninguna finca lo mandó en su disponible de los últimos 7 días.</p>'}
+        ${nAntes? `<h3 class="caps" style="margin:14px 0 6px;color:var(--gold-ink)">Fincas que lo han ofrecido antes</h3><p style="margin:0;font-size:.88rem">${Object.entries(antes).sort((a,b)=>b[1].localeCompare(a[1])).map(([f,d])=>`<b>${finca(+f)}</b> <span style="color:var(--muted)">(última vez ${esc(d)})</span>`).join(" &nbsp;·&nbsp; ")}</p>`:""}
+        ${!cat.length&&!vig.length&&!nAntes? '<p style="margin:12px 0 0;font-size:.9rem;color:var(--wine)"><b>Ninguna finca ofrece este producto</b> ni lo ha mandado en un disponible.</p>':""}
+      </section>`;
+    };
+    $("#app").innerHTML = adminBand("Administración","Buscar producto",
+      `<span style="font-size:.85rem;max-width:320px">Escribe una variedad y mira qué fincas la ofrecen, con su costo</span>`) + `
+    <div class="wrap view" style="padding-top:24px">
+      <div class="field" style="max-width:520px"><label for="fq">Producto</label><input id="fq" type="search" value="${esc(state.fq||"")}" placeholder="Freedom, Playa Blanca, hypericum…" autocomplete="off"></div>
+      <p style="font-size:.85rem;color:var(--muted);margin:12px 0 16px">${!q? "Escribe el nombre (o parte del nombre) del producto." : hits.length? `${hits.length} ${hits.length===1?"resultado":"resultados"}${hits.length>shown.length?" · mostrando 12, escribe más letras para afinar":""}.` : "No encontré ninguna variedad con ese nombre. Revisa la escritura."}</p>
+      ${shown.map(card).join("")}
+    </div>`;
+    const inp=$("#fq");
+    inp.oninput=e=>{ state.fq=e.target.value; const p=e.target.selectionStart; draw(); const n=$("#fq"); n.focus(); n.setSelectionRange(p,p); };
+    if(!state._fqSeen){ state._fqSeen=true; inp.focus(); }
   };
   draw();
 }
