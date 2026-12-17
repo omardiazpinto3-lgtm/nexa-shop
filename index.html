@@ -1502,7 +1502,17 @@ function proponerPrecios(d){
   Object.values(porVar).forEach(list=>{
     const it=list[0].it;
     if(it.t===1||it.t===2){
-      const filas = it.o.filter(o=>o.l && !list.some(x=>x.l===o.l&&x.pres===(o.p||""))).map(o=>({l:o.l,pres:o.p||"",u:o.u,ex:o,s:o.s,fijo:true}));
+      // Los otros largos de la variedad (que no vienen en este disponible) se recalculan con el mejor costo conocido
+      // (disponibles vigentes o catálogo de fincas). Así un precio viejo o de la fórmula anterior no se queda de piso
+      // empujando hacia arriba a los largos más largos. Solo los largos sin costo conocido se dejan como están.
+      const otros = it.o.filter(o=>o.l && !list.some(x=>x.l===o.l&&x.pres===(o.p||""))).map(o=>{
+        const cb=costoBase(it.id,o.l,o.p||""); let u=cb? precioVenta(it,o.l,o.s,cb.costo) : null;
+        const man=PR.MANUAL[it.n+"|"+o.l]; if(cb && man!=null) u=man;
+        return (cb && u!=null)? {id:it.id,it,l:o.l,pres:o.p||"",s:o.s,u,ex:o,costo:cb.costo,finca:cb.finca,cajas:cb.cajas,manual:man!=null,recalc:true}
+                              : {l:o.l,pres:o.p||"",u:o.u,ex:o,s:o.s,fijo:true};
+      });
+      otros.filter(x=>x.recalc).forEach(x=>list.push(x));
+      const filas = otros.filter(x=>x.fijo);
       const all=list.concat(filas).filter(x=>x.l).sort((a,b)=>a.l-b.l); let tope=0;
       all.forEach(x=>{ if(x.u<tope){ x.u=tope; x.escalonado=true; if(x.fijo){ x.fijo=false; list.push({...x,id:it.id,it,costo:null,finca:null}); } } tope=x.u; });
     }
