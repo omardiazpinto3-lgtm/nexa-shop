@@ -436,7 +436,7 @@ function sw(c){ return `background:${COLORS[c]||"#ccc"}`; }
 
 /* ---------- routing ---------- */
 const CLIENT_VIEWS = {shop:"Shop", orders:"Orders", account:"Account"};
-const ADMIN_VIEWS = {semana:"Semana", dispo:"Disponibles", hist:"Historial", pedidos:"Pedidos", clientes:"Clientes", catalogo:"Precios", buscar:"Buscar", entregas:"Entregas", shop:"Tienda"};
+const ADMIN_VIEWS = {semana:"Semana", dispo:"Disponibles", hist:"Historial", pedidos:"Pedidos", clientes:"Clientes", catalogo:"Precios", buscar:"Buscar", revisar:"Por revisar", entregas:"Entregas", shop:"Tienda"};
 function route(){
   let v=(location.hash||"").replace("#","");
   const u=state.user, admin=u&&u.role==="admin", client=u&&u.role==="client"&&u.status==="approved";
@@ -453,7 +453,7 @@ function route(){
   $("#brandLink").href = admin? "#semana" : "#shop";
   if(v.startsWith("orden-")){ renderOrderDetail(v.slice(6)); updateCartN(); window.scrollTo(0,0); return; }
   ({login:renderLogin, shop:renderShop, orders:renderOrders, account:renderAccount, checkout:renderCheckout,
-    semana:renderWeek, dispo:renderDispo, hist:renderHist, pedidos:renderAllOrders, clientes:renderClients, catalogo:renderCatalog, buscar:renderFinder, entregas:renderDelivery})[v]();
+    semana:renderWeek, dispo:renderDispo, hist:renderHist, pedidos:renderAllOrders, clientes:renderClients, catalogo:renderCatalog, buscar:renderFinder, revisar:renderPorRevisar, entregas:renderDelivery})[v]();
   updateCartN(); window.scrollTo(0,0);
 }
 window.addEventListener("hashchange", route);
@@ -851,7 +851,7 @@ function renderWeek(){
   const byFarm={}; rows.forEach(r=>{ if(r.fid) (byFarm[r.fid] ||= []).push(r); });
   $("#app").innerHTML = adminBand("Envío semanal · cada "+DAYS_ES[CONFIG.day], "Entrega del "+dayLabelEs(shipDate),
     `<label class="caps" style="display:flex;flex-direction:column;gap:6px">Semana<select id="wk">${weeks.map(w=>`<option value="${iso(w)}" ${iso(w)===state.ship?"selected":""}>${dayLabelEs(w)}${iso(w)===iso(nextS.date)?" (próximo)":""}</option>`).join("")}</select></label>`) + `
-  <div class="wrap view" style="padding-top:22px">${staleFarmsBanner()}
+  <div class="wrap view" style="padding-top:22px">${staleFarmsBanner()}${pendBanner()}
     <div class="status-line"><span class="dot" style="background:${open?"var(--ok)":"var(--wine)"}"></span>
       <span>${open? `Pedidos <b>abiertos</b> hasta el ${cutoffLabelEs(cut)}. Después del corte se compra a las fincas.` : `Pedidos <b>cerrados</b> desde el ${cutoffLabelEs(cut)}. Lista para comprar a las fincas.`}</span></div>
     <div class="tiles">
@@ -1096,6 +1096,107 @@ function renderCatalog(){
   draw();
 }
 /* ---------- Buscar producto: qué fincas lo ofrecen (catálogo, disponible vigente, historial) ---------- */
+/* ---------- Por revisar: productos que las fincas ofrecieron y no están en el catálogo ---------- */
+const NKS = s => String(s||"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/&/g," and ").split(/[^a-z0-9]+/).filter(Boolean).map(w=>w.length>3&&w.endsWith("s")&&!w.endsWith("ss")?w.slice(0,-1):w);
+const limpiaNombre = s => String(s||"").replace(/\$\s*[\d.,]+/g,"").replace(/\s+/g," ").trim();
+function sugerirVars(txt,n=3){   // variedades del catálogo parecidas: ignora plural, orden de palabras y pequeños errores
+  const a=NKS(limpiaNombre(txt)); if(!a.length) return [];
+  const ka=a.join(""), out=[];
+  Object.values(ALL_VARS_BD).forEach(v=>{ const b=NKS(v.n), kb=b.join(""); if(!kb) return;
+    const inter=a.filter(w=>b.includes(w)).length;
+    const sc=Math.max(dice(ka,kb), ka===kb?1:0, 0.9*inter/Math.max(a.length,b.length));
+    if(sc>=(a.length===1?0.8:0.55)) out.push({v,sc}); });
+  return out.sort((x,y)=>y.sc-x.sc).slice(0,n).map(x=>x.v);
+}
+let PEND=[];
+async function cargarPend(){
+  const lim=new Date(); lim.setDate(lim.getDate()-30);
+  try{ PEND=await all(()=>sb.from("disponibilidad_finca").select("id,finca_id,fecha,texto_original,nombre_leido,largo_cm,presentacion,cajas,costo_tallo_usd,tallos_por_bunch").is("variedad_id",null).gte("fecha",iso(lim)).order("id")); }catch(e){ PEND=[]; }
+}
+function pendGrupos(){
+  const g={};
+  (PEND||[]).forEach(r=>{ const nm=limpiaNombre(r.nombre_leido||r.texto_original), k=NK(nm); if(!k) return;
+    const x=(g[k] ||= {k,nombre:nm,nombres:new Set(),fincas:new Set(),rows:[],ult:"",costos:[]});
+    x.nombres.add(nm); x.fincas.add(r.finca_id); x.rows.push(r); if(r.fecha>x.ult) x.ult=r.fecha; if(r.costo_tallo_usd!=null) x.costos.push(+r.costo_tallo_usd); });
+  return Object.values(g).sort((a,b)=>b.ult.localeCompare(a.ult)||a.nombre.localeCompare(b.nombre));
+}
+function pendBanner(){
+  const n=pendGrupos().length; if(!n) return "";
+  return `<div style="border:1px solid var(--line);background:var(--surface);color:#102A20;padding:14px 18px;margin:0 0 18px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+    <span><span class="caps">Por revisar</span><br><b>${n}</b> ${n===1?"producto que las fincas ofrecen no está":"productos que las fincas ofrecen no están"} en el catálogo. Ligarlos a uno existente o crearlos.</span>
+    <a class="btn-sm" href="#revisar">Revisar</a></div>`;
+}
+async function crearVariedad(nombre,tipo,fam){
+  const ya=Object.values(ALL_VARS_BD).find(v=>NK(v.n)===NK(nombre));
+  if(ya){ toast("Ya existe “"+ya.n+"”. Úsala en vez de crearla."); return null; }
+  const slug0=nombre.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/&/g," and ").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+  let r=await sb.from("variedades").insert({variedad:nombre,slug:slug0,tipo_id:tipo,familia:fam||null,activo:true}).select("id").single();
+  if(r.error && /slug|duplicate|unique/i.test(r.error.message)) r=await sb.from("variedades").insert({variedad:nombre,slug:slug0+"-"+Date.now().toString(36),tipo_id:tipo,familia:fam||null,activo:true}).select("id").single();
+  if(r.error){ toast("No se pudo crear: "+r.error.message); return null; }
+  ALL_VARS_BD[r.data.id]={id:r.data.id,n:nombre,t:tipo,f:fam||""};
+  return r.data;
+}
+async function ligarGrupo(g,varId,btn){
+  if(btn) btn.disabled=true;
+  try{
+    const ids=g.rows.map(r=>r.id);
+    for(let i=0;i<ids.length;i+=200){ const {error}=await sb.from("disponibilidad_finca").update({variedad_id:varId}).in("id",ids.slice(i,i+200)); if(error) throw error; }
+    const vn=NK((ALL_VARS_BD[varId]||{}).n||"");
+    const al=[...g.nombres].filter(n=>NK(n)!==vn).map(n=>({alias:n,variedad_id:varId,finca_origen:[...g.fincas].map(f=>FARMS[f]||String(f)).join(", ")}));
+    if(al.length){ const {error}=await sb.from("alias_variedad").upsert(al,{onConflict:"alias"}); if(error) throw error; }
+    const nuevas=[];
+    g.fincas.forEach(f=>{ if(enOfertaFinca(varId,f)) return; const seen=new Set();
+      g.rows.filter(r=>r.finca_id===f).sort((a,b)=>b.fecha.localeCompare(a.fecha)).forEach(r=>{ const k=(r.largo_cm||"")+"|"+(r.presentacion||""); if(seen.has(k)) return; seen.add(k);
+        nuevas.push({finca_id:f,variedad_id:varId,largo_cm:r.largo_cm?Math.round(r.largo_cm):null,color:"",presentacion:r.presentacion||"",costo_usd:r.costo_tallo_usd!=null?+r.costo_tallo_usd:null,tallos_por_bunch:r.tallos_por_bunch?Math.round(r.tallos_por_bunch):null,activo:true,actualizado:r.fecha}); }); });
+    if(nuevas.length){ const {error}=await sb.from("oferta_finca").insert(nuevas,{ignoreDuplicates:true}); if(error) throw error; }
+    toast(`“${g.nombre}” ligado a ${(ALL_VARS_BD[varId]||{}).n||"la variedad"}${al.length?" · nombre aprendido":""}`);
+    await loadAdmin(); pintaPend();
+  }catch(e){ toast("No se pudo: "+(e.message||e)); if(btn) btn.disabled=false; }
+}
+async function renderPorRevisar(){
+  $("#app").innerHTML = adminBand("Administración","Por revisar","")+`<div class="wrap view" style="padding-top:24px"><p class="dmsg">Cargando…</p></div>`;
+  await cargarPend(); pintaPend();
+}
+function pintaPend(){
+  const gs=pendGrupos(), finca=id=>esc(FARMS[id]||("Finca "+id));
+  const tipoOpts=TIPOS.map(t=>`<option value="${t.id}">${esc(t.n)}</option>`).join("");
+  const cap=s=>s.replace(/\b[a-z]/g,c=>c.toUpperCase());
+  $("#app").innerHTML = adminBand("Administración","Por revisar",`<span style="font-size:.85rem;max-width:340px">Lo que las fincas ofrecieron en los últimos 30 días y no está en el catálogo</span>`) + `
+  <div class="wrap view" style="padding-top:24px">
+  ${gs.length? `<p style="font-size:.85rem;color:var(--muted);margin:0 0 16px"><b>${gs.length}</b> por revisar. “Es esta” liga el nombre a una variedad que ya existe y la próxima vez se reconoce solo. “Crear” hace una variedad nueva. “Ignorar” borra esas líneas (por ejemplo “Assorted”).</p>` : `<p class="dmsg">No hay nada por revisar.</p>`}
+  ${gs.map((g,i)=>{
+    const ex=findVar(g.nombre), sug=[]; if(ex && ALL_VARS_BD[ex]) sug.push(ALL_VARS_BD[ex]);
+    sugerirVars(g.nombre,4).forEach(v=>{ if(!sug.some(x=>x.id===v.id)) sug.push(v); });
+    const cs=g.costos.length? (Math.min(...g.costos)===Math.max(...g.costos)? fmt(g.costos[0]) : fmt(Math.min(...g.costos))+" – "+fmt(Math.max(...g.costos)))+"/tallo" : "sin costo";
+    const fam=(g.nombre.split(/\s+/)[0]||"").replace(/s$/i,"");
+    return `<div style="border:1px solid var(--line);background:var(--surface);color:#102A20;padding:14px 18px;margin:0 0 14px">
+      <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><b style="font-size:1.05rem">${esc(g.nombre)}</b>
+        <span style="font-size:.82rem;color:var(--muted)">${[...g.fincas].map(finca).join(", ")} · ${esc(g.ult)} · ${cs} · ${g.rows.length} ${g.rows.length===1?"línea":"líneas"}</span></div>
+      <div style="margin-top:10px">${sug.length? '<span class="caps">Es esta:</span> '+sug.map(v=>`<button type="button" class="line-btn" style="margin:4px 6px 0 0" data-lig="${i}|${v.id}">${esc(v.n)}</button>`).join("") : '<span style="font-size:.85rem;color:var(--muted)">No hay nada parecido en el catálogo: parece un producto nuevo.</span>'}</div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;margin-top:10px">
+        <details><summary class="line-btn" style="display:inline-block;cursor:pointer">+ Crear variedad nueva</summary>
+          <div class="dispo-form" style="margin-top:10px">
+            <label>Nombre<input data-n value="${esc(cap(g.nombre))}" style="min-width:220px"></label>
+            <label>Tipo<select data-t>${tipoOpts}</select></label>
+            <label>Familia<input data-fam value="${esc(cap(fam))}" style="width:140px"></label>
+            <label>&nbsp;<button class="btn" type="button" data-crear="${i}">Crear y ligar</button></label>
+          </div></details>
+        <button type="button" class="line-btn" data-ign="${i}">Ignorar</button>
+      </div></div>`; }).join("")}
+  </div>`;
+  document.querySelectorAll("[data-lig]").forEach(b=>b.onclick=()=>{ const [i,id]=b.dataset.lig.split("|"); ligarGrupo(gs[+i],+id,b); });
+  document.querySelectorAll("[data-crear]").forEach(b=>b.onclick=async()=>{
+    const box=b.closest("details"), g=gs[+b.dataset.crear];
+    const nombre=box.querySelector("[data-n]").value.trim(), tipo=+box.querySelector("[data-t]").value, fam=box.querySelector("[data-fam]").value.trim();
+    if(!nombre){ toast("Escribe el nombre"); return; }
+    b.disabled=true; const v=await crearVariedad(nombre,tipo,fam); if(!v){ b.disabled=false; return; }
+    ligarGrupo(g,v.id,b); });
+  document.querySelectorAll("[data-ign]").forEach(b=>b.onclick=async()=>{
+    const g=gs[+b.dataset.ign]; if(!confirm(`¿Ignorar “${g.nombre}”? Se borran ${g.rows.length} línea(s) del historial de disponibles.`)) return;
+    b.disabled=true; const ids=g.rows.map(r=>r.id);
+    for(let i=0;i<ids.length;i+=200){ const {error}=await sb.from("disponibilidad_finca").delete().in("id",ids.slice(i,i+200)); if(error){ toast("No se pudo: "+error.message); b.disabled=false; return; } }
+    await cargarPend(); pintaPend(); });
+}
 function renderFinder(){
   const draw=()=>{
     const raw=(state.fq||"").trim(), q=NK(raw);
@@ -1189,6 +1290,9 @@ function dice(a,b){ if(a===b) return 1; if(a.length<2||b.length<2) return 0; con
 function findVar(name, tipos){
   const k=NK(name), M=byKey();
   if(M[k] && (!tipos || !BYID[M[k]] || tipos.includes(BYID[M[k]].t))) return M[k];
+  { const ks=NKS(name).join(""); if(ks){   // igual salvo singular/plural: "kales Purple" = "Kale Purple"
+    const h=ITEMS.find(i=>(!tipos||tipos.includes(i.t)) && NKS(i.n).join("")===ks) || Object.values(ALL_VARS_BD).find(v=>(!tipos||tipos.includes(v.t)) && NKS(v.n).join("")===ks);
+    if(h) return h.id; } }
   let best=null, bs=0;
   ITEMS.forEach(i=>{ if(tipos && !tipos.includes(i.t)) return; const s=dice(NK(i.n),k); if(s>bs){ bs=s; best=i.id; } });
   if(bs>=0.86) return best;
@@ -1332,7 +1436,7 @@ function renderDraftProto(){
     const placeholder = r.nombre ? (r.id ? "" : r.nombre+" — no está en el catálogo") : "— no está en el catálogo";
     return `<tr class="${cls}"><td><input type="checkbox" data-i="${i}" data-f="ignorar" ${r.ignorar?"checked":""} aria-label="Ignorar línea"></td>
     <td class="orig">${esc(r.texto)}</td>
-    <td><input list="dlVars" data-i="${i}" data-f="var" value="${esc(varNombre)}" placeholder="${esc(placeholder)}" aria-label="Variedad">${esNueva?`<span style="font-size:.75rem;color:var(--green,#2a7a2a);margin-left:4px">★ nueva para esta finca</span>`:""}</td>
+    <td><input list="dlVars" data-i="${i}" data-f="var" value="${esc(varNombre)}" placeholder="${esc(placeholder)}" aria-label="Variedad">${(!r.id&&!r.ignorar)? '<div>'+(sugerirVars(r.nombre||r.texto).map(v=>`<button type="button" class="line-btn" style="font-size:.72rem;padding:.2em .6em;margin:4px 4px 0 0" data-sug="${i}|${v.id}">${esc(v.n)}</button>`).join("")||'<span style="font-size:.74rem;color:var(--muted)">Nada parecido en el catálogo: se guarda y la creas en “Por revisar”</span>')+'</div>' : ""}${esNueva?`<span style="font-size:.75rem;color:var(--green,#2a7a2a);margin-left:4px">★ nueva para esta finca</span>`:""}</td>
     <td class="r"><input type="number" data-i="${i}" data-f="largo" value="${r.largo??""}" style="width:64px"></td>
     <td class="r"><input type="number" data-i="${i}" data-f="cajas" value="${r.cajas??""}" style="width:56px"></td>
     <td>${esc(r.caja||"")}${r.uxc?" x "+r.uxc+(r.unidad==="bunches"?"bu":""):""}${r.tb?` · ${r.tb} tallos/bunch`:""}${bunchesDe(r)?` · ≈ ${bunchesDe(r)} bunches`:""}</td>
@@ -1343,10 +1447,11 @@ function renderDraftProto(){
   document.querySelectorAll("#dReview [data-f]").forEach(el=>el.onchange=()=>{
     const r=D.rows[+el.dataset.i], f=el.dataset.f;
     if(f==="ignorar") r.ignorar=el.checked;
-    else if(f==="var"){ r.id=byKey()[NK(el.value)]||byKeyBD()[NK(el.value)]||null; }
+    else if(f==="var"){ r.id=byKey()[NK(el.value)]||byKeyBD()[NK(el.value)]||null; r.aprender=!!r.id && NK(el.value)!==NK(limpiaNombre(r.nombre||r.texto)); }
     else { const v=parseFloat(el.value); r[f]=isFinite(v)?v:null; }
     renderDraft();
   });
+  document.querySelectorAll("#dReview [data-sug]").forEach(b=>b.onclick=()=>{ const [i,id]=b.dataset.sug.split("|"); const r=D.rows[+i]; r.id=+id; r.aprender=true; renderDraft(); });
   $("#dCancel").onclick=()=>{ DRAFT=null; $("#dReview").innerHTML=""; if(typeof siguienteDeCola==="function") siguienteDeCola(); };
   $("#dOk").onclick=()=>saveDispo(D);
 }
@@ -1971,6 +2076,7 @@ async function loadAdmin(){
   const {data:cf} = await sb.from("config_envios").select("*").eq("id",1).maybeSingle();
   CONFIG.avisos = cf&&cf.correo_avisos || "";
   if(cf && cf.bunches_por_caja) try{ const b=cf.bunches_por_caja; CAJAS={rosas:{c:{...CAJAS_DEF.rosas.c,...(b.rosas&&b.rosas.c)}, l:{...CAJAS_DEF.rosas.l,...(b.rosas&&b.rosas.l)}}, fillers:{...CAJAS_DEF.fillers,...b.fillers}, verdes:{...CAJAS_DEF.verdes,...b.verdes}}; }catch(e){}
+  await cargarPend();
 }
 function groupDispo(dp){
   const by={};
@@ -1993,6 +2099,8 @@ async function saveDispo(D){
     (ofNueva||ofRows).forEach(o=>{ (OFFER_LIVE[o.variedad_id] ||= []).push(o); });
     toast(`${nuevasParaFinca.length} ${nuevasParaFinca.length===1?"variedad agregada":"variedades agregadas"} al catálogo de ${FARMS[D.finca]}`);
   }
+  const aprender=ok.filter(r=>r.aprender && limpiaNombre(r.nombre||r.texto)).map(r=>({alias:limpiaNombre(r.nombre||r.texto), variedad_id:r.id, finca_origen:FARMS[D.finca]||String(D.finca)}));
+  if(aprender.length){ try{ const {error:ae}=await sb.from("alias_variedad").upsert(aprender,{onConflict:"alias"}); if(!ae){ aprender.forEach(a=>{ ALIAS_LIVE[NK(a.alias)]=a.variedad_id; }); toast(`${aprender.length} ${aprender.length===1?"nombre aprendido":"nombres aprendidos"}: la próxima vez se reconoce solo`); } }catch(e){} }
   const toRow=r=>({finca_id:+D.finca, fecha:D.fecha, variedad_id:r.id||null, texto_original:r.texto||r.nombre||"", nombre_leido:r.nombre||null, largo_cm:r.largo?Math.round(r.largo):null, presentacion:r.pres||"",
     cajas:r.cajas==null?null:Math.round(r.cajas), tipo_caja:r.caja||null, unidades_por_caja:r.uxc==null?null:Math.round(r.uxc), unidad:r.unidad||null, costo_tallo_usd:r.costo==null?null:r.costo, nota:r.nota||null, ...(r.tb?{tallos_por_bunch:Math.round(r.tb)}:{})});
   const del = await sb.from("disponibilidad_finca").delete().eq("finca_id",+D.finca).eq("fecha",D.fecha);
